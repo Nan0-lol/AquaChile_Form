@@ -12,7 +12,7 @@ import { guardarEnCarpetaDePersona } from '../servicios/archivos.js';
 
 export const MENSAJE_RECIBIDA = 'Recibimos tu postulación. Si tu perfil calza con la vacante, te contactaremos por correo.';
 
-export function rutasPublicas({ repo, subida, carpetaArchivos, limitarPostulaciones }) {
+export function rutasPublicas({ repo, subida, carpetaArchivos, limitarPostulaciones, drive }) {
   const router = Router();
 
   router.get('/opciones', (_req, res) => {
@@ -52,6 +52,22 @@ export function rutasPublicas({ repo, subida, carpetaArchivos, limitarPostulacio
           });
         }
         recibirPostulacion(repo, body, cv);
+
+        // Respaldo automático en Google Drive (si Drive falla, la postulación local igual queda guardada)
+        if (drive && cv && typeof body.nombre === 'string' && body.nombre.trim()) {
+          const rutaLocal = path.join(carpetaArchivos, cv.filename);
+          try {
+            await drive.subirDocumentoPostulante({
+              nombrePostulante: body.nombre.trim(),
+              rutaLocal,
+              nombreArchivo: cv.originalname || path.basename(cv.filename),
+              mimeType: cv.mimetype || 'application/pdf',
+            });
+          } catch (driveErr) {
+            console.error('[Drive] No se pudo respaldar el CV:', driveErr.message);
+          }
+        }
+
         res.status(201).json({ ok: true, mensaje: MENSAJE_RECIBIDA });
       } catch (err) {
         await borrarCv(); // si no se guardó, no deja archivos huérfanos

@@ -153,3 +153,6 @@ export const enviarPostulacion = (formData) => pedirPublico('/postulaciones', { 
 
 // ---------- Indicadores ----------
 export const obtenerIndicadores = () => pedir('/indicadores');
+
+// ---------- Google Drive ----------
+export const obtenerCarpetasDrive = () => pedir('/drive');

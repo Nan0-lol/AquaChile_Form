@@ -1,6 +1,15 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { FaSignOutAlt, FaMoon, FaSun, FaChartPie, FaClipboardList, FaUsers, FaInbox } from 'react-icons/fa';
+import {
+  FaSignOutAlt,
+  FaMoon,
+  FaSun,
+  FaChartPie,
+  FaClipboardList,
+  FaUsers,
+  FaInbox,
+  FaFolderOpen,
+} from 'react-icons/fa';
 import { obtenerUsuario, cerrarSesion, puede, NOMBRES_ROL } from '../auth';
 import { cx, iniciales } from './ui';
 
@@ -11,6 +20,8 @@ const SECCIONES = [
   { ruta: '/solicitudes', texto: 'Solicitudes', Icono: FaClipboardList, permiso: 'solicitud:ver' },
   { ruta: '/candidatos', texto: 'Candidatos', Icono: FaUsers, permiso: 'candidato:ver' },
   { ruta: '/dashboard', texto: 'Panel', Icono: FaChartPie, permiso: 'indicadores:ver' },
+  // Si restringiste /drive en App.jsx, agrega aquí también: permiso: 'postulacion:ver'
+  { ruta: '/drive', texto: 'Drive', Icono: FaFolderOpen },
 ];
 
 // Botón redondo del header (tema y usuario comparten este estilo)
@@ -27,7 +38,7 @@ const AdminHeader = ({ tema = 'light', onAlternarTema }) => {
   // En la barra solo el primer nombre (el nombre completo aparece al abrir el menú)
   const primerNombre = nombre.trim().split(/\s+/)[0];
   const rol = NOMBRES_ROL[usuario?.rol] || 'Reclutamiento AquaChile';
-  const secciones = SECCIONES.filter((s) => puede(s.permiso));
+  const secciones = SECCIONES.filter((s) => !s.permiso || puede(s.permiso));
 
   // La sección queda marcada también en sus páginas internas (detalle, nueva…)
   const activa = (ruta) => pathname === ruta || pathname.startsWith(`${ruta}/`);
