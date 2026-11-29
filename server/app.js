@@ -10,12 +10,14 @@ import path from 'node:path';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { cabecerasSeguridad, crearLimitador } from './seguridad.js';
+import { crearServicioDrive } from './drive.js';
 import { rutasSesion } from './rutas/sesion.js';
 import { rutasCatalogos } from './rutas/catalogos.js';
 import { rutasCandidatos } from './rutas/candidatos.js';
 import { rutasSolicitudes } from './rutas/solicitudes.js';
 import { rutasPostulaciones } from './rutas/postulaciones.js';
 import { rutasPublicas } from './rutas/publico.js';
+import { rutasDrive } from './rutas/drive.js';
 
 export const TAMANO_MAXIMO = 5 * 1024 * 1024; // 5 MB por archivo
 const EXTENSIONES_VALIDAS = ['.pdf', '.docx'];
@@ -25,6 +27,7 @@ const EXTENSIONES_VALIDAS = ['.pdf', '.docx'];
  * @param {object} opciones.repo             repositorio de db.js
  * @param {object} opciones.auth             autenticador de seguridad.js
  * @param {object} opciones.correo           servicio de correo.js
+ * @param {object} [opciones.drive]          servicio de drive.js
  * @param {string} opciones.carpetaArchivos  dónde se guardan los CV y descriptores
  * @param {string} [opciones.origenPermitido] dirección del frontend (CORS)
  * @param {boolean} [opciones.produccion]
@@ -34,6 +37,7 @@ export function crearApp({
   repo,
   auth,
   correo,
+  drive = crearServicioDrive(),
   carpetaArchivos,
   origenPermitido = 'http://localhost:5173',
   produccion = false,
@@ -96,16 +100,17 @@ export function crearApp({
   app.get('/api/health', (_req, res) => res.json({ ok: true }));
 
   // Lo único público: el formulario de postulación (solo envía datos)
-  app.use('/api/publico', rutasPublicas({ repo, subida, carpetaArchivos, limitarPostulaciones }));
+  app.use('/api/publico', rutasPublicas({ repo, subida, carpetaArchivos, limitarPostulaciones, drive }));
 
   // Todo lo demás exige sesión iniciada
   app.use('/api', rutasSesion({ auth, limitarLogin }));
   app.use('/api', rutasCatalogos({ repo, auth }));
   app.use('/api/candidatos', rutasCandidatos({ repo, auth, carpetaArchivos }));
   app.use('/api/postulaciones', rutasPostulaciones({ repo, auth, carpetaArchivos }));
+  app.use('/api/drive', rutasDrive({ auth, drive }));
   app.use(
     '/api/solicitudes',
-    rutasSolicitudes({ repo, auth, correo, subida, carpetaArchivos, limitarEnvios })
+    rutasSolicitudes({ repo, auth, correo, drive, subida, carpetaArchivos, limitarEnvios })
   );
 
   // Ruta inexistente

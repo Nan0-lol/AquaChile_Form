@@ -15,11 +15,23 @@ import { crearApp } from './app.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-// Carga server/.env sin instalar paquetes (Node 20.12+)
-const rutaEnv = path.join(__dirname, '.env');
-if (fs.existsSync(rutaEnv) && typeof process.loadEnvFile === 'function') {
-  process.loadEnvFile(rutaEnv);
+// Carga el .env de la raíz (respaldo) y luego server/.env (prioridad)
+const rutaEnvRaiz = path.join(__dirname, '..', '.env');
+const rutaEnvServidor = path.join(__dirname, '.env');
+
+for (const ruta of [rutaEnvRaiz, rutaEnvServidor]) {
+  if (fs.existsSync(ruta) && typeof process.loadEnvFile === 'function') {
+    process.loadEnvFile(ruta);
+    console.log(`[Env] Cargado: ${ruta}`);
+  }
 }
+
+console.log('[Drive] Credenciales detectadas:', {
+  GOOGLE_DRIVE_FOLDER_ID: Boolean(process.env.GOOGLE_DRIVE_FOLDER_ID),
+  GOOGLE_CLIENT_ID: Boolean(process.env.GOOGLE_CLIENT_ID),
+  GOOGLE_CLIENT_SECRET: Boolean(process.env.GOOGLE_CLIENT_SECRET),
+  GOOGLE_REFRESH_TOKEN: Boolean(process.env.GOOGLE_REFRESH_TOKEN),
+});
 
 const PORT = Number(process.env.PORT) || 3001;
 const PRODUCCION = process.env.NODE_ENV === 'production';
