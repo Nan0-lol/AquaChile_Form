@@ -1,9 +1,11 @@
 // =====================================================================
 // AVISOS POR CORREO CON RESEND:
-//   1. Nueva solicitud  → aviso al profesional evaluador asignado.
-//   2. Informe enviado  → aviso al analista que pidió la evaluación.
+//   1. Nueva solicitud    → aviso al profesional evaluador asignado.
+//   2. Informe enviado    → aviso al analista que pidió la evaluación.
+//   3. Nueva postulación  → aviso al correo configurado en EMAIL_NOTIFICACION.
 //
-// Requiere RESEND_API_KEY en server/.env (y opcionalmente MAIL_FROM).
+// Requiere RESEND_API_KEY y EMAIL_NOTIFICACION en server/.env
+// (y opcionalmente MAIL_FROM).
 // =====================================================================
 import { Resend } from 'resend';
 import { FAMILIAS_CARGO, RESULTADOS } from './modelos/catalogos.js';
@@ -113,6 +115,56 @@ export function construirAvisoInformeEnviado(solicitud) {
   return { asunto: 'Evaluación psicolaboral finalizada', texto, html };
 }
 
+/** Aviso al recibir una postulación desde el formulario público */
+export function construirAvisoNuevaPostulacion(datos = {}) {
+  const nombre = datos.nombre?.trim() || 'Postulante sin nombre';
+  const rut = datos.rut?.trim() || 'No informado';
+  const correo = datos.correo?.trim() || 'No informado';
+  const telefono = datos.telefono?.trim() || 'No informado';
+  const area = datos.area?.trim() || 'No especificada';
+  const cargo = datos.cargo?.trim() || 'Postulación general';
+  const fecha = formatearFechaChile();
+  const enlaceDrive = datos.enlaceDrive?.trim() || '';
+
+  const texto = [
+    'Se ha recibido una nueva postulación desde el formulario web:',
+    '',
+    `Postulante: ${nombre}`,
+    `RUT: ${rut}`,
+    `Correo: ${correo}`,
+    `Teléfono: ${telefono}`,
+    `Área de interés: ${area}`,
+    `Cargo: ${cargo}`,
+    `Fecha: ${fecha}`,
+    enlaceDrive ? `CV en Google Drive: ${enlaceDrive}` : 'CV en Google Drive: No adjunto o pendiente',
+    '',
+    PIE,
+  ].join('\n');
+
+  const parrafos = [
+    'Se ha registrado una nueva postulación desde el formulario web:',
+    `<strong>Postulante:</strong> ${escaparHtml(nombre)}<br/>` +
+      `<strong>RUT:</strong> ${escaparHtml(rut)}<br/>` +
+      `<strong>Correo:</strong> ${escaparHtml(correo)}<br/>` +
+      `<strong>Teléfono:</strong> ${escaparHtml(telefono)}<br/>` +
+      `<strong>Área de interés:</strong> ${escaparHtml(area)}<br/>` +
+      `<strong>Cargo:</strong> ${escaparHtml(cargo)}<br/>` +
+      `<strong>Fecha:</strong> ${escaparHtml(fecha)}`,
+  ];
+
+  if (enlaceDrive) {
+    parrafos.push(
+      `<a href="${escaparHtml(enlaceDrive)}" style="display:inline-block;background:#3e5463;color:#ffffff;padding:10px 16px;border-radius:6px;text-decoration:none;font-weight:bold;">Ver CV en Google Drive</a>`
+    );
+  }
+
+  return {
+    asunto: `Nueva postulación: ${nombre}`,
+    texto,
+    html: plantilla('Nueva postulación recibida', parrafos, PIE),
+  };
+}
+
 // --- Conexión con Resend ---
 async function crearTransporteDesdeEntorno() {
   const apiKey = process.env.RESEND_API_KEY;
@@ -122,14 +174,15 @@ async function crearTransporteDesdeEntorno() {
   }
 
   const resend = new Resend(apiKey);
-  const desde = process.env.MAIL_FROM || 'Evaluaciones Psicolaborales <onboarding@resend.dev>';
+  const desde = process.env.MAIL_FROM || process.env.EMAIL_REMITENTE || 'Evaluaciones Psicolaborales <onboarding@resend.dev>';
 
   return {
     transporte: {
-      sendMail: async ({ from, to, subject, text, html }) => {
+      sendMail: async ({ from, to, replyTo, subject, text, html }) => {
         const { data, error } = await resend.emails.send({
           from,
           to: Array.isArray(to) ? to : [to],
+          ...(replyTo ? { replyTo } : {}),
           subject,
           text,
           html,
@@ -141,6 +194,35 @@ async function crearTransporteDesdeEntorno() {
     desde,
     vistaPrevia: null,
   };
+}
+
+/** Envío directo usado por server/rutas/publico.js al recibir una postulación */
+export async function notificarNuevaPostulacion(datos) {
+  const destinatario = process.env.EMAIL_NOTIFICACION;
+  if (!destinatario) {
+    console.warn('Aviso de postulación omitido: falta definir EMAIL_NOTIFICACION en server/.env.');
+    return { ok: false, motivo: 'sin-destinatario' };
+  }
+
+  try {
+    const conexion = await crearTransporteDesdeEntorno();
+    if (!conexion) return { ok: false, motivo: 'sin-transporte' };
+
+    const { asunto, texto, html } = construirAvisoNuevaPostulacion(datos);
+    await conexion.transporte.sendMail({
+      from: conexion.desde,
+      to: destinatario,
+      replyTo: datos?.correo?.trim() || undefined,
+      subject: asunto,
+      text: texto,
+      html,
+    });
+    console.log(`Aviso de postulación enviado con Resend a ${destinatario}.`);
+    return { ok: true };
+  } catch (err) {
+    console.error('No se pudo enviar el aviso de postulación por correo:', err.message);
+    return { ok: false, motivo: 'error' };
+  }
 }
 
 /**
@@ -173,5 +255,6 @@ export function crearServicioCorreo({ obtenerTransporte = crearTransporteDesdeEn
       enviar(correoEvaluador, construirAvisoNuevaSolicitud(solicitud)),
     avisarInformeEnviado: (solicitud, correoAnalista) =>
       enviar(correoAnalista, construirAvisoInformeEnviado(solicitud)),
+    avisarNuevaPostulacion: (datos) => notificarNuevaPostulacion(datos),
   };
 }

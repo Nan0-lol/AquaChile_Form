@@ -61,6 +61,7 @@ import {
   claseVolver,
 } from '../components/ui';
 import ZonaArchivo from '../components/ZonaArchivo';
+import { useAsistente } from '../context/AsistenteContext.jsx';
 
 const VALORES_INICIALES = {
   // Candidato (solo si es nuevo)
@@ -293,6 +294,40 @@ const NuevaSolicitud = () => {
     window.addEventListener('beforeunload', alSalir);
     return () => window.removeEventListener('beforeunload', alSalir);
   }, [hayCambios]);
+
+  // ---------- Autocompletado desde el Asistente IA ----------
+  const { registrarManejadorAccion } = useAsistente();
+
+  useEffect(() => {
+    return registrarManejadorAccion((accion) => {
+      if (accion.tipo !== 'RELLENAR_SOLICITUD' || !accion.campos) return;
+      const c = accion.campos;
+
+      if (c.candidatoNombre || c.candidatoCorreo || c.candidatoTelefono) {
+        setModo('nuevo');
+        setCandidato(null);
+        setSugerido(null);
+      }
+
+      setValores((prev) => ({
+        ...prev,
+        nombre: c.candidatoNombre || prev.nombre,
+        correo: c.candidatoCorreo || prev.correo,
+        telefono: c.candidatoTelefono ? formatearCelular(c.candidatoTelefono) : prev.telefono,
+        origen: c.candidatoOrigen || prev.origen,
+        familiaCargo: c.familiaCargo || prev.familiaCargo,
+        nombreCargo: c.nombreCargo || prev.nombreCargo,
+        ubicacion: c.ubicacion || prev.ubicacion,
+        unidad: c.unidad || prev.unidad,
+        ceco: c.ceco ? c.ceco.toUpperCase() : prev.ceco,
+        evaluadorId: c.evaluadorId || prev.evaluadorId,
+        requiereReferencias: typeof c.requiereReferencias === 'boolean' ? c.requiereReferencias : prev.requiereReferencias,
+        referido: typeof c.referido === 'boolean' ? c.referido : prev.referido,
+        aspectosIndagar: c.aspectosIndagar || prev.aspectosIndagar,
+      }));
+      setErrores({});
+    });
+  }, [registrarManejadorAccion]);
 
   // ---------- Campos ----------
   const cambiar = (campo, valor) => {
