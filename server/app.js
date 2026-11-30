@@ -18,6 +18,8 @@ import { rutasSolicitudes } from './rutas/solicitudes.js';
 import { rutasPostulaciones } from './rutas/postulaciones.js';
 import { rutasPublicas } from './rutas/publico.js';
 import { rutasDrive } from './rutas/drive.js';
+import { crearServicioIA } from './ia.js';
+import { rutasAsistente } from './rutas/asistente.js';
 
 export const TAMANO_MAXIMO = 5 * 1024 * 1024; // 5 MB por archivo
 const EXTENSIONES_VALIDAS = ['.pdf', '.docx'];
@@ -95,6 +97,11 @@ export function crearApp({
       exposedHeaders: ['Content-Disposition'],
     })
   );
+
+  const ia = crearServicioIA({ repo, correo });
+
+  const asistenteRouter = rutasAsistente({ auth, ia });
+
   app.use(express.json({ limit: '50kb' }));
 
   app.get('/api/health', (_req, res) => res.json({ ok: true }));
@@ -112,6 +119,7 @@ export function crearApp({
     '/api/solicitudes',
     rutasSolicitudes({ repo, auth, correo, drive, subida, carpetaArchivos, limitarEnvios })
   );
+  app.use('/api/asistente', asistenteRouter);
 
   // Ruta inexistente
   app.use('/api', (_req, res) => res.status(404).json({ ok: false, mensaje: 'Ruta no encontrada.' }));

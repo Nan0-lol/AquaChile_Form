@@ -74,6 +74,7 @@ import {
   claseTarjeta,
   claseVolver,
 } from '../components/ui';
+import { useAsistente } from '../context/AsistenteContext.jsx';
 
 const MAX_OBSERVACIONES = 5000;
 const GRILLA = 'grid grid-cols-1 gap-x-5 gap-y-4 sm:grid-cols-2';
@@ -165,7 +166,7 @@ const DetalleSolicitud = () => {
     setDatos(datosIniciales(s));
   };
 
-  const cargar = () => {
+  const cargar = useCallback(() => {
     setCarga('cargando');
     Promise.all([obtenerSolicitud(id), obtenerCatalogos(), obtenerEvaluadores()])
       .then(([s, cat, evs]) => {
@@ -179,8 +180,35 @@ const DetalleSolicitud = () => {
         setErrorCarga(err.estado === 404 ? 'Esta solicitud no existe o fue eliminada.' : err.message);
         setCarga('error');
       });
-  };
-  useEffect(cargar, [id]);
+  }, [id]);
+  useEffect(cargar, [cargar]);
+
+  // ---------- Autocompletado y refresco desde el Asistente IA ----------
+  const { registrarManejadorAccion } = useAsistente();
+
+  useEffect(() => {
+    return registrarManejadorAccion((accion) => {
+      if (accion.solicitudId && accion.solicitudId !== id) return;
+
+      if (accion.tipo === 'RELLENAR_EVALUACION' && accion.campos) {
+        const c = accion.campos;
+        setEvaluacion((prev) => ({
+          ...prev,
+          fechaEntrevista: c.fechaEntrevista || prev.fechaEntrevista,
+          observaciones: c.observaciones ?? prev.observaciones,
+          resultado: c.resultado || prev.resultado,
+          fechaInforme: c.enviarInforme && !prev.fechaInforme ? ahoraLocal().slice(0, 10) : prev.fechaInforme,
+        }));
+        setErroresEval({});
+        setAviso({ texto: 'Campos de evaluación cargados por el asistente. Revisa y guarda.' });
+      }
+
+      if (accion.tipo === 'EVALUACION_GUARDADA') {
+        cargar();
+        setAviso({ texto: 'Evaluación actualizada desde el asistente.' });
+      }
+    });
+  }, [id, cargar, registrarManejadorAccion]);
 
   if (carga === 'cargando') return <Pagina><Cargando texto="Cargando solicitud…" /></Pagina>;
   if (carga === 'error') {

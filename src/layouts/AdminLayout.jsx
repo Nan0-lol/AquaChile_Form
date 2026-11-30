@@ -4,6 +4,8 @@ import AdminHeader from '../components/AdminHeader';
 import { verificarSesion } from '../auth';
 import { EVENTO_SESION_EXPIRADA } from '../services/api';
 import { tituloDeRuta } from '../utils/titulo';
+import { AsistenteProvider } from '../context/AsistenteContext.jsx';
+import ChatAsistente from '../components/ChatAsistente';
 
 const CLAVE_TEMA = 'aquachile_tema';
 
@@ -60,12 +62,15 @@ const AdminLayout = () => {
   const alternarTema = () => setTema((t) => (t === 'dark' ? 'light' : 'dark'));
 
   return (
+    <AsistenteProvider>
     <div className="flex min-h-screen flex-col bg-fondo text-texto">
       <AdminHeader tema={tema} onAlternarTema={alternarTema} />
       <div className="flex-1">
         <Outlet />
       </div>
+      <ChatAsistente />
     </div>
+  </AsistenteProvider>
   );
 };
 
