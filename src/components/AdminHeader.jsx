@@ -9,6 +9,7 @@ import {
   FaUsers,
   FaInbox,
   FaFolderOpen,
+  FaCalendarAlt,
 } from 'react-icons/fa';
 import { obtenerUsuario, cerrarSesion, puede, NOMBRES_ROL } from '../auth';
 import { cx, iniciales } from './ui';
@@ -22,6 +23,7 @@ const SECCIONES = [
   { ruta: '/dashboard', texto: 'Panel', Icono: FaChartPie, permiso: 'indicadores:ver' },
   // Si restringiste /drive en App.jsx, agrega aquí también: permiso: 'postulacion:ver'
   { ruta: '/drive', texto: 'Drive', Icono: FaFolderOpen },
+  { ruta: '/calendario', texto: 'Calendario', Icono: FaCalendarAlt },
 ];
 
 // Botón redondo del header (tema y usuario comparten este estilo)

@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { crearRepositorio } from './db.js';
 import { crearAutenticador } from './seguridad.js';
 import { crearServicioCorreo } from './correo.js';
+import { crearServicioCalendario } from './calendar.js';
 import { asegurarUsuariosIniciales } from './servicios/usuarios.js';
 import { crearApp } from './app.js';
 
@@ -33,6 +34,16 @@ console.log('[Drive] Credenciales detectadas:', {
   GOOGLE_REFRESH_TOKEN: Boolean(process.env.GOOGLE_REFRESH_TOKEN),
 });
 
+console.log('[Calendar] Credenciales detectadas:', {
+  GOOGLE_CALENDAR_ID: process.env.GOOGLE_CALENDAR_ID || 'primary',
+  GOOGLE_CLIENT_ID: Boolean(process.env.GOOGLE_CLIENT_ID),
+  GOOGLE_CLIENT_SECRET: Boolean(process.env.GOOGLE_CLIENT_SECRET),
+  GOOGLE_REFRESH_TOKEN: Boolean(process.env.GOOGLE_REFRESH_TOKEN),
+  GOOGLE_SERVICE_ACCOUNT: Boolean(
+    process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL && process.env.GOOGLE_PRIVATE_KEY
+  ),
+});
+
 const PORT = Number(process.env.PORT) || 3001;
 const PRODUCCION = process.env.NODE_ENV === 'production';
 const CARPETA_ARCHIVOS = path.join(__dirname, 'uploads');
@@ -54,6 +65,7 @@ const app = crearApp({
   repo,
   auth: crearAutenticador({ repo }),
   correo: crearServicioCorreo(),
+  calendario: crearServicioCalendario(),
   carpetaArchivos: CARPETA_ARCHIVOS,
   origenPermitido: process.env.ORIGEN_PERMITIDO || 'http://localhost:5173',
   produccion: PRODUCCION,

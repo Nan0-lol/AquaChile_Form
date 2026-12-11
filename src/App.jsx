@@ -13,6 +13,7 @@ import Postular from './pages/Postular';
 import Postulaciones from './pages/Postulaciones';
 import RutaProtegida from './RutaProtegida';
 import Drive from './pages/Drive';
+import Calendario from './pages/Calendario';
 import { haySesion, rutaInicio } from './auth';
 
 // La raíz lleva a la pantalla de inicio (o al login si no hay sesión)
@@ -51,6 +52,7 @@ function App() {
           <Route path="/candidatos/:id" element={conPermiso('candidato:ver', <DetalleCandidato />)} />
           {/* Si quieres restringir Drive a un permiso puntual, cambia a: conPermiso('postulacion:ver', <Drive />) */}
           <Route path="/drive" element={<Drive />} />
+          <Route path="/calendario" element={<Calendario />} />
         </Route>
 
         <Route path="/" element={<Inicio />} />
