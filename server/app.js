@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { cabecerasSeguridad, crearLimitador } from './seguridad.js';
 import { crearServicioDrive } from './drive.js';
+import { crearServicioCalendario } from './calendar.js';
 import { rutasSesion } from './rutas/sesion.js';
 import { rutasCatalogos } from './rutas/catalogos.js';
 import { rutasCandidatos } from './rutas/candidatos.js';
@@ -30,6 +31,7 @@ const EXTENSIONES_VALIDAS = ['.pdf', '.docx'];
  * @param {object} opciones.auth             autenticador de seguridad.js
  * @param {object} opciones.correo           servicio de correo.js
  * @param {object} [opciones.drive]          servicio de drive.js
+ * @param {object} [opciones.calendario]     servicio de calendario.js
  * @param {string} opciones.carpetaArchivos  dónde se guardan los CV y descriptores
  * @param {string} [opciones.origenPermitido] dirección del frontend (CORS)
  * @param {boolean} [opciones.produccion]
@@ -40,6 +42,7 @@ export function crearApp({
   auth,
   correo,
   drive = crearServicioDrive(),
+  calendario = crearServicioCalendario(),
   carpetaArchivos,
   origenPermitido = 'http://localhost:5173',
   produccion = false,
@@ -98,7 +101,7 @@ export function crearApp({
     })
   );
 
-  const ia = crearServicioIA({ repo, correo });
+  const ia = crearServicioIA({ repo, correo, calendario });
 
   const asistenteRouter = rutasAsistente({ auth, ia });
 
@@ -117,7 +120,7 @@ export function crearApp({
   app.use('/api/drive', rutasDrive({ auth, drive }));
   app.use(
     '/api/solicitudes',
-    rutasSolicitudes({ repo, auth, correo, drive, subida, carpetaArchivos, limitarEnvios })
+    rutasSolicitudes({ repo, auth, correo, drive, calendario, subida, carpetaArchivos, limitarEnvios })
   );
   app.use('/api/asistente', asistenteRouter);
 
