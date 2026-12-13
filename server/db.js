@@ -1,123 +1,21 @@
-// =====================================================================
-// ACCESO A DATOS (repositorio)
-// Única capa que habla con la base de datos. Todas las consultas usan
-// parámetros (?) para que lo que escriba un usuario nunca se ejecute como SQL.
-//
-// Modelo:
-//   usuarios ──┐ (analista que pide / evaluador responsable)
-//   candidatos ─┴─< solicitudes ──1:1── evaluaciones
-//                        └──< historial (quién hizo qué y cuándo)
-//   postulaciones (formulario público) ──> solicitud (cuando el analista la pasa a evaluación)
-// =====================================================================
-import { createRequire } from 'node:module';
-import path from 'node:path';
-import fs from 'node:fs';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-
-// SQLite viene incluido en Node 22.5+. Se carga con require (y no con import)
-// para que funcione igual al correr el servidor y al correr las pruebas con Vitest.
-const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite');
+import pg from 'pg';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const rutaEnv = path.join(__dirname, '.env');
+if (fs.existsSync(rutaEnv) && typeof process.loadEnvFile === 'function') {
+  process.loadEnvFile(rutaEnv);
+}
 
-// La base se guarda en server/data/aquachile.db
-// (se puede cambiar la carpeta con la variable de entorno CARPETA_DATOS)
-const CARPETA_DATOS = process.env.CARPETA_DATOS || path.join(__dirname, 'data');
+const { Pool, types } = pg;
 
-const ESQUEMA = `
-  CREATE TABLE IF NOT EXISTS usuarios (
-    id             TEXT PRIMARY KEY,
-    usuario        TEXT NOT NULL UNIQUE,
-    nombre         TEXT NOT NULL,
-    correo         TEXT NOT NULL DEFAULT '',
-    rol            TEXT NOT NULL CHECK (rol IN ('admin', 'analista', 'evaluador', 'jefatura')),
-    password_hash  TEXT NOT NULL,
-    password_sal   TEXT NOT NULL,
-    activo         INTEGER NOT NULL DEFAULT 1,
-    creado_en      TEXT NOT NULL
-  );
+// Devuelve TIMESTAMPTZ (OID 1184) como string ISO para mantener compatibilidad con SQLite
+types.setTypeParser(1184, (val) => (val ? new Date(val).toISOString() : null));
 
-  CREATE TABLE IF NOT EXISTS candidatos (
-    id              TEXT PRIMARY KEY,
-    nombre          TEXT NOT NULL,
-    correo          TEXT NOT NULL,
-    telefono        TEXT NOT NULL,
-    origen          TEXT NOT NULL CHECK (origen IN ('interno', 'externo')),
-    creado_en       TEXT NOT NULL,
-    actualizado_en  TEXT
-  );
-
-  CREATE TABLE IF NOT EXISTS solicitudes (
-    id                          TEXT PRIMARY KEY,
-    candidato_id                TEXT NOT NULL REFERENCES candidatos(id) ON DELETE CASCADE,
-    analista_id                 TEXT NOT NULL REFERENCES usuarios(id),
-    evaluador_id                TEXT REFERENCES usuarios(id),
-    familia_cargo               TEXT NOT NULL,
-    nombre_cargo                TEXT NOT NULL,
-    ubicacion                   TEXT NOT NULL,
-    unidad                      TEXT NOT NULL,
-    ceco                        TEXT NOT NULL DEFAULT '',
-    requiere_referencias        INTEGER NOT NULL DEFAULT 0,
-    referido                    INTEGER NOT NULL DEFAULT 0,
-    aspectos_indagar            TEXT NOT NULL DEFAULT '',
-    cv_archivo                  TEXT,
-    cv_nombre_original          TEXT,
-    cv_bytes                    INTEGER,
-    descriptor_archivo          TEXT,
-    descriptor_nombre_original  TEXT,
-    etapa                       TEXT NOT NULL DEFAULT 'recibida'
-                                CHECK (etapa IN ('recibida', 'agendada', 'realizada', 'informe_enviado')),
-    fecha_solicitud             TEXT NOT NULL,
-    actualizado_en              TEXT
-  );
-
-  CREATE TABLE IF NOT EXISTS evaluaciones (
-    id                TEXT PRIMARY KEY,
-    solicitud_id      TEXT NOT NULL UNIQUE REFERENCES solicitudes(id) ON DELETE CASCADE,
-    fecha_entrevista  TEXT,
-    observaciones     TEXT NOT NULL DEFAULT '',
-    resultado         TEXT CHECK (resultado IN ('recomendado', 'recomendado_obs', 'no_recomendado')),
-    fecha_informe     TEXT,
-    actualizado_en    TEXT
-  );
-
-  CREATE TABLE IF NOT EXISTS historial (
-    id            TEXT PRIMARY KEY,
-    solicitud_id  TEXT NOT NULL REFERENCES solicitudes(id) ON DELETE CASCADE,
-    usuario_id    TEXT REFERENCES usuarios(id),
-    accion        TEXT NOT NULL,
-    detalle       TEXT NOT NULL DEFAULT '',
-    creado_en     TEXT NOT NULL
-  );
-
-  -- Lo que llega desde el formulario público /postular. Queda "nueva" hasta que
-  -- el analista la revisa: la pasa a evaluación (crea la solicitud) o la descarta.
-  CREATE TABLE IF NOT EXISTS postulaciones (
-    id                  TEXT PRIMARY KEY,
-    nombre              TEXT NOT NULL,
-    correo              TEXT NOT NULL,
-    telefono            TEXT NOT NULL,
-    area                TEXT NOT NULL,
-    cv_archivo          TEXT NOT NULL,
-    cv_nombre_original  TEXT NOT NULL,
-    cv_bytes            INTEGER NOT NULL,
-    estado              TEXT NOT NULL DEFAULT 'nueva'
-                        CHECK (estado IN ('nueva', 'en_evaluacion', 'descartada')),
-    solicitud_id        TEXT REFERENCES solicitudes(id) ON DELETE SET NULL,
-    revisado_por        TEXT REFERENCES usuarios(id),
-    revisado_en         TEXT,
-    creado_en           TEXT NOT NULL
-  );
-
-  CREATE INDEX IF NOT EXISTS idx_postulaciones_estado ON postulaciones (estado, creado_en);
-  CREATE INDEX IF NOT EXISTS idx_solicitudes_candidato ON solicitudes (candidato_id);
-  CREATE INDEX IF NOT EXISTS idx_solicitudes_fecha ON solicitudes (fecha_solicitud);
-  CREATE INDEX IF NOT EXISTS idx_solicitudes_etapa ON solicitudes (etapa);
-  CREATE INDEX IF NOT EXISTS idx_historial_solicitud ON historial (solicitud_id);
-`;
-
-// Consulta base de una solicitud con su candidato, personas y evaluación
 const SELECT_SOLICITUD = `
   SELECT s.*,
          c.nombre   AS candidato_nombre,
@@ -141,42 +39,58 @@ const SELECT_SOLICITUD = `
 
 const ahoraIso = () => new Date().toISOString();
 const nuevoId = () => crypto.randomUUID();
-// SQLite guarda booleanos como 0/1
 const bit = (valor) => (valor ? 1 : 0);
 
 /**
- * Abre (o crea) la base de datos y devuelve funciones para usarla.
- * Para pruebas se puede pasar ':memory:' y no se escribe nada en disco.
+ * Crea el repositorio conectado a Supabase (PostgreSQL).
+ * @param {string} [connectionString] Por defecto usa process.env.DATABASE_URL
  */
-export function crearRepositorio(ruta) {
-  let rutaFinal = ruta;
-  if (!rutaFinal) {
-    fs.mkdirSync(CARPETA_DATOS, { recursive: true });
-    rutaFinal = path.join(CARPETA_DATOS, 'aquachile.db');
+export function crearRepositorio(connectionString = process.env.DATABASE_URL) {
+  if (!connectionString) {
+    throw new Error('Falta la variable de entorno DATABASE_URL para conectar con Supabase.');
   }
 
-  const db = new DatabaseSync(rutaFinal);
-  db.exec('PRAGMA foreign_keys = ON;'); // activa las relaciones (y el borrado en cascada)
-  // Versiones de prueba anteriores crearon "postulaciones" con otros campos: se rehace
-  // (solo tenía datos ficticios de demostración)
-  const columnasPostulacion = db.prepare('PRAGMA table_info(postulaciones)').all().map((c) => c.name);
-  if (columnasPostulacion.length && (columnasPostulacion.includes('rut') || !columnasPostulacion.includes('area'))) {
-    db.exec('DROP TABLE postulaciones');
-  }
-  db.exec(ESQUEMA);
+  const pool = new Pool({
+    connectionString,
+    ssl: { rejectUnauthorized: false },
+    max: 10,
+    idleTimeoutMillis: 30000,
+  });
 
-  const q = (sql) => db.prepare(sql);
+  const contextoTx = new AsyncLocalStorage();
 
-  // Ejecuta varias operaciones como una sola: o se guardan todas, o ninguna
-  const transaccion = (fn) => {
-    db.exec('BEGIN');
+  // Usa el cliente de la transacción activa si existe; de lo contrario usa el pool
+  const ejecutar = (sql, params = []) => {
+    const cliente = contextoTx.getStore() || pool;
+    return cliente.query(sql, params);
+  };
+
+  const uno = async (sql, params = []) => {
+    const { rows } = await ejecutar(sql, params);
+    return rows[0] ?? null;
+  };
+
+  const todos = async (sql, params = []) => {
+    const { rows } = await ejecutar(sql, params);
+    return rows;
+  };
+
+  // Ejecuta varias operaciones asíncronas dentro de una misma transacción SQL
+  const transaccion = async (fn) => {
+    const clienteExistente = contextoTx.getStore();
+    if (clienteExistente) return fn();
+
+    const cliente = await pool.connect();
     try {
-      const resultado = fn();
-      db.exec('COMMIT');
+      await cliente.query('BEGIN');
+      const resultado = await contextoTx.run(cliente, fn);
+      await cliente.query('COMMIT');
       return resultado;
     } catch (err) {
-      db.exec('ROLLBACK');
+      await cliente.query('ROLLBACK');
       throw err;
+    } finally {
+      cliente.release();
     }
   };
 
@@ -184,28 +98,34 @@ export function crearRepositorio(ruta) {
   // USUARIOS
   // -------------------------------------------------------------------
   const usuarios = {
-    crear({ usuario, nombre, correo = '', rol, passwordHash, passwordSal }) {
+    async crear({ usuario, nombre, correo = '', rol, passwordHash, passwordSal }) {
       const id = nuevoId();
-      q(`INSERT INTO usuarios (id, usuario, nombre, correo, rol, password_hash, password_sal, creado_en)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(
-        id, usuario, nombre, correo, rol, passwordHash, passwordSal, ahoraIso()
+      await ejecutar(
+        `INSERT INTO usuarios (id, usuario, nombre, correo, rol, password_hash, password_sal, creado_en)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         ON CONFLICT (usuario) DO NOTHING`,
+        [id, usuario, nombre, correo, rol, passwordHash, passwordSal, ahoraIso()]
       );
       return id;
     },
     buscarPorUsuario(usuario) {
-      return q('SELECT * FROM usuarios WHERE usuario = ? AND activo = 1').get(usuario) ?? null;
+      return uno('SELECT * FROM usuarios WHERE usuario = $1 AND activo = 1', [usuario]);
     },
     obtener(id) {
-      return q('SELECT * FROM usuarios WHERE id = ?').get(id) ?? null;
+      return uno('SELECT * FROM usuarios WHERE id = $1', [id]);
     },
-    /** Lista pública (sin contraseñas), opcionalmente filtrada por rol */
     listar({ rol } = {}) {
-      const sql = `SELECT id, usuario, nombre, correo, rol FROM usuarios WHERE activo = 1
-                   ${rol ? 'AND rol = ?' : ''} ORDER BY nombre`;
-      return rol ? q(sql).all(rol) : q(sql).all();
+      if (rol) {
+        return todos(
+          'SELECT id, usuario, nombre, correo, rol FROM usuarios WHERE activo = 1 AND rol = $1 ORDER BY nombre',
+          [rol]
+        );
+      }
+      return todos('SELECT id, usuario, nombre, correo, rol FROM usuarios WHERE activo = 1 ORDER BY nombre');
     },
-    contar() {
-      return Number(q('SELECT COUNT(*) AS n FROM usuarios').get().n);
+    async contar() {
+      const fila = await uno('SELECT COUNT(*)::int AS n FROM usuarios');
+      return fila.n;
     },
   };
 
@@ -213,60 +133,66 @@ export function crearRepositorio(ruta) {
   // CANDIDATOS
   // -------------------------------------------------------------------
   const candidatos = {
-    crear({ nombre, correo, telefono, origen }) {
+    async crear({ nombre, correo, telefono, origen }) {
       const id = nuevoId();
-      q(`INSERT INTO candidatos (id, nombre, correo, telefono, origen, creado_en)
-         VALUES (?, ?, ?, ?, ?, ?)`).run(id, nombre, correo, telefono, origen, ahoraIso());
+      await ejecutar(
+        `INSERT INTO candidatos (id, nombre, correo, telefono, origen, creado_en)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [id, nombre, correo, telefono, origen, ahoraIso()]
+      );
       return id;
     },
-    /** Actualiza solo los campos que vienen */
-    actualizar(id, campos) {
+    async actualizar(id, campos) {
       const columnas = { nombre: 'nombre', correo: 'correo', telefono: 'telefono', origen: 'origen' };
       const sets = [];
       const valores = [];
       for (const [campo, columna] of Object.entries(columnas)) {
         if (Object.hasOwn(campos, campo)) {
-          sets.push(`${columna} = ?`);
           valores.push(campos[campo]);
+          sets.push(`${columna} = $${valores.length}`);
         }
       }
-      if (sets.length === 0) return Boolean(candidatos.obtener(id));
-      sets.push('actualizado_en = ?');
-      valores.push(ahoraIso(), id);
-      return Number(q(`UPDATE candidatos SET ${sets.join(', ')} WHERE id = ?`).run(...valores).changes) > 0;
+      if (sets.length === 0) return Boolean(await candidatos.obtener(id));
+      valores.push(ahoraIso());
+      sets.push(`actualizado_en = $${valores.length}`);
+      valores.push(id);
+      const res = await ejecutar(`UPDATE candidatos SET ${sets.join(', ')} WHERE id = $${valores.length}`, valores);
+      return res.rowCount > 0;
     },
     obtener(id) {
-      return q('SELECT * FROM candidatos WHERE id = ?').get(id) ?? null;
+      return uno('SELECT * FROM candidatos WHERE id = $1', [id]);
     },
     buscarPorCorreo(correo) {
-      return q('SELECT * FROM candidatos WHERE correo = ?').get(correo) ?? null;
+      return uno('SELECT * FROM candidatos WHERE correo = $1', [correo]);
     },
-    /** Lista con la cantidad de solicitudes y la última etapa de cada candidato */
     listar({ q: busqueda } = {}) {
       const base = `
         SELECT c.*,
-               COUNT(s.id) AS total_solicitudes,
+               COUNT(s.id)::int AS total_solicitudes,
                MAX(s.fecha_solicitud) AS ultima_solicitud
           FROM candidatos c
           LEFT JOIN solicitudes s ON s.candidato_id = c.id`;
       if (busqueda) {
         const patron = `%${busqueda.toLowerCase()}%`;
-        return q(`${base}
-          WHERE lower(c.nombre) LIKE ? OR lower(c.correo) LIKE ?
-          GROUP BY c.id ORDER BY c.nombre`).all(patron, patron);
+        return todos(
+          `${base}
+           WHERE lower(c.nombre) LIKE $1 OR lower(c.correo) LIKE $2
+           GROUP BY c.id ORDER BY c.nombre`,
+          [patron, patron]
+        );
       }
-      return q(`${base} GROUP BY c.id ORDER BY c.nombre`).all();
+      return todos(`${base} GROUP BY c.id ORDER BY c.nombre`);
     },
-    /** Archivos de todas sus solicitudes (para borrarlos del disco) */
     archivos(id) {
-      return q(`SELECT cv_archivo, descriptor_archivo FROM solicitudes WHERE candidato_id = ?`).all(id);
+      return todos('SELECT cv_archivo, descriptor_archivo FROM solicitudes WHERE candidato_id = $1', [id]);
     },
-    /** Borra al candidato y, en cascada, sus solicitudes, evaluaciones e historial */
-    eliminar(id) {
-      return Number(q('DELETE FROM candidatos WHERE id = ?').run(id).changes) > 0;
+    async eliminar(id) {
+      const res = await ejecutar('DELETE FROM candidatos WHERE id = $1', [id]);
+      return res.rowCount > 0;
     },
-    contar() {
-      return Number(q('SELECT COUNT(*) AS n FROM candidatos').get().n);
+    async contar() {
+      const fila = await uno('SELECT COUNT(*)::int AS n FROM candidatos');
+      return fila.n;
     },
   };
 
@@ -287,94 +213,102 @@ export function crearRepositorio(ruta) {
   const BOOLEANAS = new Set(['requiereReferencias', 'referido']);
 
   const solicitudes = {
-    crear(s) {
+    async crear(s) {
       const id = s.id ?? nuevoId();
-      q(`INSERT INTO solicitudes (
+      await ejecutar(
+        `INSERT INTO solicitudes (
            id, candidato_id, analista_id, evaluador_id, familia_cargo, nombre_cargo, ubicacion,
            unidad, ceco, requiere_referencias, referido, aspectos_indagar,
            cv_archivo, cv_nombre_original, cv_bytes, descriptor_archivo, descriptor_nombre_original,
            etapa, fecha_solicitud
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
-        id,
-        s.candidatoId,
-        s.analistaId,
-        s.evaluadorId ?? null,
-        s.familiaCargo,
-        s.nombreCargo,
-        s.ubicacion,
-        s.unidad,
-        s.ceco ?? '',
-        bit(s.requiereReferencias),
-        bit(s.referido),
-        s.aspectosIndagar ?? '',
-        s.cvArchivo ?? null,
-        s.cvNombreOriginal ?? null,
-        s.cvBytes ?? null,
-        s.descriptorArchivo ?? null,
-        s.descriptorNombreOriginal ?? null,
-        s.etapa ?? 'recibida',
-        s.fechaSolicitud ?? ahoraIso()
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)`,
+        [
+          id,
+          s.candidatoId,
+          s.analistaId,
+          s.evaluadorId ?? null,
+          s.familiaCargo,
+          s.nombreCargo,
+          s.ubicacion,
+          s.unidad,
+          s.ceco ?? '',
+          bit(s.requiereReferencias),
+          bit(s.referido),
+          s.aspectosIndagar ?? '',
+          s.cvArchivo ?? null,
+          s.cvNombreOriginal ?? null,
+          s.cvBytes ?? null,
+          s.descriptorArchivo ?? null,
+          s.descriptorNombreOriginal ?? null,
+          s.etapa ?? 'recibida',
+          s.fechaSolicitud ?? ahoraIso(),
+        ]
       );
       return id;
     },
-    actualizar(id, campos) {
+    async actualizar(id, campos) {
       const sets = [];
       const valores = [];
       for (const [campo, columna] of Object.entries(COLUMNAS_SOLICITUD)) {
         if (Object.hasOwn(campos, campo)) {
-          sets.push(`${columna} = ?`);
           valores.push(BOOLEANAS.has(campo) ? bit(campos[campo]) : campos[campo]);
+          sets.push(`${columna} = $${valores.length}`);
         }
       }
-      if (sets.length === 0) return Boolean(solicitudes.obtener(id));
-      sets.push('actualizado_en = ?');
-      valores.push(ahoraIso(), id);
-      return Number(q(`UPDATE solicitudes SET ${sets.join(', ')} WHERE id = ?`).run(...valores).changes) > 0;
+      if (sets.length === 0) return Boolean(await solicitudes.obtener(id));
+      valores.push(ahoraIso());
+      sets.push(`actualizado_en = $${valores.length}`);
+      valores.push(id);
+      const res = await ejecutar(`UPDATE solicitudes SET ${sets.join(', ')} WHERE id = $${valores.length}`, valores);
+      return res.rowCount > 0;
     },
-    cambiarEtapa(id, etapa) {
-      return (
-        Number(q('UPDATE solicitudes SET etapa = ?, actualizado_en = ? WHERE id = ?').run(etapa, ahoraIso(), id).changes) > 0
-      );
+    async cambiarEtapa(id, etapa) {
+      const res = await ejecutar('UPDATE solicitudes SET etapa = $1, actualizado_en = $2 WHERE id = $3', [
+        etapa,
+        ahoraIso(),
+        id,
+      ]);
+      return res.rowCount > 0;
     },
     obtener(id) {
-      return q(`${SELECT_SOLICITUD} WHERE s.id = ?`).get(id) ?? null;
+      return uno(`${SELECT_SOLICITUD} WHERE s.id = $1`, [id]);
     },
-    /**
-     * Filtros opcionales: etapa, familiaCargo, evaluadorId, candidatoId,
-     * desde / hasta (YYYY-MM-DD, sobre la fecha de solicitud) y q (texto libre)
-     */
     listar(filtros = {}) {
       const condiciones = [];
       const valores = [];
-      const filtro = (sql, valor) => {
-        condiciones.push(sql);
+      const filtro = (columnaSql, operador, valor) => {
         valores.push(valor);
+        condiciones.push(`${columnaSql} ${operador} $${valores.length}`);
       };
-      if (filtros.etapa) filtro('s.etapa = ?', filtros.etapa);
-      if (filtros.familiaCargo) filtro('s.familia_cargo = ?', filtros.familiaCargo);
-      if (filtros.evaluadorId) filtro('s.evaluador_id = ?', filtros.evaluadorId);
-      if (filtros.candidatoId) filtro('s.candidato_id = ?', filtros.candidatoId);
-      if (filtros.desde) filtro('s.fecha_solicitud >= ?', filtros.desde);
-      // "hasta" incluye todo ese día
-      if (filtros.hasta) filtro('s.fecha_solicitud < ?', `${filtros.hasta}T23:59:59.999Z`);
+
+      if (filtros.etapa) filtro('s.etapa', '=', filtros.etapa);
+      if (filtros.familiaCargo) filtro('s.familia_cargo', '=', filtros.familiaCargo);
+      if (filtros.evaluadorId) filtro('s.evaluador_id', '=', filtros.evaluadorId);
+      if (filtros.candidatoId) filtro('s.candidato_id', '=', filtros.candidatoId);
+      if (filtros.desde) filtro('s.fecha_solicitud', '>=', filtros.desde);
+      if (filtros.hasta) filtro('s.fecha_solicitud', '<', `${filtros.hasta}T23:59:59.999Z`);
       if (filtros.q) {
         const patron = `%${String(filtros.q).toLowerCase()}%`;
-        condiciones.push('(lower(c.nombre) LIKE ? OR lower(s.nombre_cargo) LIKE ? OR lower(c.correo) LIKE ?)');
-        valores.push(patron, patron, patron);
+        valores.push(patron);
+        const idx = valores.length;
+        condiciones.push(`(lower(c.nombre) LIKE $${idx} OR lower(s.nombre_cargo) LIKE $${idx} OR lower(c.correo) LIKE $${idx})`);
       }
+
       const where = condiciones.length ? `WHERE ${condiciones.join(' AND ')}` : '';
-      return q(`${SELECT_SOLICITUD} ${where} ORDER BY s.fecha_solicitud DESC`).all(...valores);
+      return todos(`${SELECT_SOLICITUD} ${where} ORDER BY s.fecha_solicitud DESC`, valores);
     },
-    eliminar(id) {
-      return Number(q('DELETE FROM solicitudes WHERE id = ?').run(id).changes) > 0;
+    async eliminar(id) {
+      const res = await ejecutar('DELETE FROM solicitudes WHERE id = $1', [id]);
+      return res.rowCount > 0;
     },
-    contar() {
-      return Number(q('SELECT COUNT(*) AS n FROM solicitudes').get().n);
+    async contar() {
+      const fila = await uno('SELECT COUNT(*)::int AS n FROM solicitudes');
+      return fila.n;
     },
   };
 
   // -------------------------------------------------------------------
-  // EVALUACIONES (una por solicitud; se crea al guardar por primera vez)
+  // EVALUACIONES
   // -------------------------------------------------------------------
   const COLUMNAS_EVALUACION = {
     fechaEntrevista: 'fecha_entrevista',
@@ -385,107 +319,125 @@ export function crearRepositorio(ruta) {
 
   const evaluaciones = {
     obtenerPorSolicitud(solicitudId) {
-      return q('SELECT * FROM evaluaciones WHERE solicitud_id = ?').get(solicitudId) ?? null;
+      return uno('SELECT * FROM evaluaciones WHERE solicitud_id = $1', [solicitudId]);
     },
-    /** Crea la evaluación si no existe y actualiza solo los campos que vienen */
-    guardar(solicitudId, campos) {
-      if (!evaluaciones.obtenerPorSolicitud(solicitudId)) {
-        q('INSERT INTO evaluaciones (id, solicitud_id, actualizado_en) VALUES (?, ?, ?)').run(
-          nuevoId(), solicitudId, ahoraIso()
-        );
-      }
+    async guardar(solicitudId, campos) {
+      await ejecutar(
+        `INSERT INTO evaluaciones (id, solicitud_id, actualizado_en)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (solicitud_id) DO NOTHING`,
+        [nuevoId(), solicitudId, ahoraIso()]
+      );
+
       const sets = [];
       const valores = [];
       for (const [campo, columna] of Object.entries(COLUMNAS_EVALUACION)) {
         if (Object.hasOwn(campos, campo)) {
-          sets.push(`${columna} = ?`);
           valores.push(campos[campo]);
+          sets.push(`${columna} = $${valores.length}`);
         }
       }
       if (sets.length) {
-        sets.push('actualizado_en = ?');
-        valores.push(ahoraIso(), solicitudId);
-        q(`UPDATE evaluaciones SET ${sets.join(', ')} WHERE solicitud_id = ?`).run(...valores);
+        valores.push(ahoraIso());
+        sets.push(`actualizado_en = $${valores.length}`);
+        valores.push(solicitudId);
+        await ejecutar(`UPDATE evaluaciones SET ${sets.join(', ')} WHERE solicitud_id = $${valores.length}`, valores);
       }
       return evaluaciones.obtenerPorSolicitud(solicitudId);
     },
   };
 
   // -------------------------------------------------------------------
-  // HISTORIAL (trazabilidad: quién hizo qué y cuándo)
+  // HISTORIAL
   // -------------------------------------------------------------------
   const historial = {
-    registrar(solicitudId, usuarioId, accion, detalle = '') {
-      q(`INSERT INTO historial (id, solicitud_id, usuario_id, accion, detalle, creado_en)
-         VALUES (?, ?, ?, ?, ?, ?)`).run(nuevoId(), solicitudId, usuarioId ?? null, accion, detalle, ahoraIso());
+    async registrar(solicitudId, usuarioId, accion, detalle = '') {
+      await ejecutar(
+        `INSERT INTO historial (id, solicitud_id, usuario_id, accion, detalle, creado_en)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [nuevoId(), solicitudId, usuarioId ?? null, accion, detalle, ahoraIso()]
+      );
     },
     listar(solicitudId) {
-      return q(`SELECT h.*, u.nombre AS usuario_nombre
-                  FROM historial h LEFT JOIN usuarios u ON u.id = h.usuario_id
-                 WHERE h.solicitud_id = ?
-                 ORDER BY h.creado_en DESC, h.rowid DESC`).all(solicitudId);
+      return todos(
+        `SELECT h.*, u.nombre AS usuario_nombre
+           FROM historial h LEFT JOIN usuarios u ON u.id = h.usuario_id
+          WHERE h.solicitud_id = $1
+          ORDER BY h.creado_en DESC, h.seq DESC`,
+        [solicitudId]
+      );
     },
   };
 
   // -------------------------------------------------------------------
-  // POSTULACIONES (formulario público)
+  // POSTULACIONES
   // -------------------------------------------------------------------
-  // candidato_id: si ya hay un candidato con ese correo (para no duplicarlo)
   const SELECT_POSTULACION = `
     SELECT p.*,
            r.nombre AS revisor_nombre,
-           (SELECT c.id FROM candidatos c WHERE c.correo = p.correo) AS candidato_id
+           (SELECT c.id FROM candidatos c WHERE c.correo = p.correo LIMIT 1) AS candidato_id
       FROM postulaciones p
       LEFT JOIN usuarios r ON r.id = p.revisado_por`;
 
   const postulaciones = {
-    crear(p) {
+    async crear(p) {
       const id = nuevoId();
-      q(`INSERT INTO postulaciones (
+      await ejecutar(
+        `INSERT INTO postulaciones (
            id, nombre, correo, telefono, area,
            cv_archivo, cv_nombre_original, cv_bytes, creado_en
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
-        id, p.nombre, p.correo, p.telefono, p.area,
-        p.cvArchivo, p.cvNombreOriginal, p.cvBytes, p.creadoEn ?? ahoraIso()
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+        [
+          id,
+          p.nombre,
+          p.correo,
+          p.telefono,
+          p.area,
+          p.cvArchivo,
+          p.cvNombreOriginal,
+          p.cvBytes,
+          p.creadoEn ?? ahoraIso(),
+        ]
       );
       return id;
     },
     obtener(id) {
-      return q(`${SELECT_POSTULACION} WHERE p.id = ?`).get(id) ?? null;
+      return uno(`${SELECT_POSTULACION} WHERE p.id = $1`, [id]);
     },
-    /** Filtros opcionales: estado y q (nombre o correo) */
     listar({ estado, q: busqueda } = {}) {
       const condiciones = [];
       const valores = [];
       if (estado) {
-        condiciones.push('p.estado = ?');
         valores.push(estado);
+        condiciones.push(`p.estado = $${valores.length}`);
       }
       if (busqueda) {
         const patron = `%${busqueda.toLowerCase()}%`;
-        condiciones.push('(lower(p.nombre) LIKE ? OR lower(p.correo) LIKE ?)');
-        valores.push(patron, patron);
+        valores.push(patron);
+        const idx = valores.length;
+        condiciones.push(`(lower(p.nombre) LIKE $${idx} OR lower(p.correo) LIKE $${idx})`);
       }
       const where = condiciones.length ? `WHERE ${condiciones.join(' AND ')}` : '';
-      return q(`${SELECT_POSTULACION} ${where} ORDER BY p.creado_en DESC`).all(...valores);
+      return todos(`${SELECT_POSTULACION} ${where} ORDER BY p.creado_en DESC`, valores);
     },
-    /** Cambia el estado y deja registro de quién la revisó */
-    cambiarEstado(id, estado, usuarioId, solicitudId = null) {
-      return (
-        Number(
-          q(`UPDATE postulaciones SET estado = ?, solicitud_id = ?, revisado_por = ?, revisado_en = ?
-              WHERE id = ?`).run(estado, solicitudId, usuarioId ?? null, ahoraIso(), id).changes
-        ) > 0
+    async cambiarEstado(id, estado, usuarioId, solicitudId = null) {
+      const res = await ejecutar(
+        `UPDATE postulaciones
+            SET estado = $1, solicitud_id = $2, revisado_por = $3, revisado_en = $4
+          WHERE id = $5`,
+        [estado, solicitudId, usuarioId ?? null, ahoraIso(), id]
       );
+      return res.rowCount > 0;
     },
-    eliminar(id) {
-      return Number(q('DELETE FROM postulaciones WHERE id = ?').run(id).changes) > 0;
+    async eliminar(id) {
+      const res = await ejecutar('DELETE FROM postulaciones WHERE id = $1', [id]);
+      return res.rowCount > 0;
     },
-    contar({ estado } = {}) {
+    async contar({ estado } = {}) {
       const fila = estado
-        ? q('SELECT COUNT(*) AS n FROM postulaciones WHERE estado = ?').get(estado)
-        : q('SELECT COUNT(*) AS n FROM postulaciones').get();
-      return Number(fila.n);
+        ? await uno('SELECT COUNT(*)::int AS n FROM postulaciones WHERE estado = $1', [estado])
+        : await uno('SELECT COUNT(*)::int AS n FROM postulaciones');
+      return fila.n;
     },
   };
 
@@ -498,7 +450,7 @@ export function crearRepositorio(ruta) {
     postulaciones,
     transaccion,
     cerrar() {
-      db.close();
+      return pool.end();
     },
   };
 }

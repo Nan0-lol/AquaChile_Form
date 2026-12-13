@@ -5,13 +5,17 @@ import { permisosDe } from '../modelos/permisos.js';
 export function rutasSesion({ auth, limitarLogin }) {
   const router = Router();
 
-  router.post('/login', limitarLogin, (req, res) => {
-    const { usuario, password } = req.body || {};
-    const sesion = auth.iniciar(usuario, password);
-    if (!sesion) {
-      return res.status(401).json({ ok: false, mensaje: 'Usuario o contraseña incorrectos.' });
+  router.post('/login', limitarLogin, async (req, res, next) => {
+    try {
+      const { usuario, password } = req.body || {};
+      const sesion = await auth.iniciar(usuario, password);
+      if (!sesion) {
+        return res.status(401).json({ ok: false, mensaje: 'Usuario o contraseña incorrectos.' });
+      }
+      res.json({ ok: true, ...sesion });
+    } catch (err) {
+      next(err);
     }
-    res.json({ ok: true, ...sesion });
   });
 
   router.post('/logout', (req, res) => {

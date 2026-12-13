@@ -4,6 +4,7 @@ import { Router } from 'express';
 import { catalogos, esClave, ROLES } from '../modelos/catalogos.js';
 import { permitir } from '../seguridad.js';
 import { calcularIndicadores } from '../servicios/indicadores.js';
+import { manejar } from './utilidades.js';
 
 export function rutasCatalogos({ repo, auth }) {
   const router = Router();
@@ -13,15 +14,14 @@ export function rutasCatalogos({ repo, auth }) {
     res.json(catalogos());
   });
 
-  // ?rol=evaluador → para elegir al profesional responsable
-  router.get('/usuarios', (req, res) => {
+  router.get('/usuarios', manejar(async (req, res) => {
     const rol = esClave(ROLES, req.query.rol) ? req.query.rol : undefined;
-    res.json(repo.usuarios.listar({ rol }));
-  });
+    res.json(await repo.usuarios.listar({ rol }));
+  }));
 
-  router.get('/indicadores', permitir('indicadores:ver'), (_req, res) => {
-    res.json(calcularIndicadores(repo));
-  });
+  router.get('/indicadores', permitir('indicadores:ver'), manejar(async (_req, res) => {
+    res.json(await calcularIndicadores(repo));
+  }));
 
   return router;
 }

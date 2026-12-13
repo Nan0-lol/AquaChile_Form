@@ -51,7 +51,7 @@ const CARPETA_ARCHIVOS = path.join(__dirname, 'uploads');
 const repo = crearRepositorio();
 
 try {
-  const creados = asegurarUsuariosIniciales(repo, { produccion: PRODUCCION, env: process.env });
+  const creados = await asegurarUsuariosIniciales(repo, { produccion: PRODUCCION, env: process.env });
   if (creados.length) {
     console.log('\nUsuarios iniciales creados (datos ficticios para la demo):');
     console.table(creados.map(({ usuario, password, rol }) => ({ usuario, contraseña: password, rol })));
