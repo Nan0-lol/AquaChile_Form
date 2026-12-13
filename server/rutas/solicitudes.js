@@ -23,9 +23,9 @@ export function rutasSolicitudes({ repo, auth, correo, drive, calendario, subida
   const router = Router();
   router.use(auth.requerir);
 
-  const correoDe = (usuarioId) => (usuarioId ? repo.usuarios.obtener(usuarioId)?.correo : null);
+  const correoDe = async (usuarioId) =>
+    usuarioId ? (await repo.usuarios.obtener(usuarioId))?.correo : null;
 
-  /** Busca la fecha de entrevista en cualquiera de los formatos posibles */
   const extraerFechaEntrevista = (solicitud, body = {}) => {
     const candidatos = [
       solicitud?.evaluacion?.fechaEntrevista,
@@ -64,28 +64,23 @@ export function rutasSolicitudes({ repo, auth, correo, drive, calendario, subida
     });
   };
 
-  router.get('/', permitir('solicitud:ver'), manejar((req, res) => {
-    res.json(listarSolicitudes(repo, req.query));
+  router.get('/', permitir('solicitud:ver'), manejar(async (req, res) => {
+    res.json(await listarSolicitudes(repo, req.query));
   }));
 
-  router.get('/:id', permitir('solicitud:ver'), manejar((req, res) => {
-    res.json(obtenerSolicitud(repo, req.params.id));
+  router.get('/:id', permitir('solicitud:ver'), manejar(async (req, res) => {
+    res.json(await obtenerSolicitud(repo, req.params.id));
   }));
 
-  /** Nombre y correo de la persona evaluada (candidato ya registrado o nuevo) */
-  const personaDe = (body) => {
+  const personaDe = async (body) => {
     const id = typeof body.candidatoId === 'string' ? body.candidatoId.trim() : '';
-    const registrado = id ? repo.candidatos.obtener(id) : null;
+    const registrado = id ? await repo.candidatos.obtener(id) : null;
     if (registrado) return { nombre: registrado.nombre, correo: registrado.correo };
     return { nombre: body.nombre, correo: body.correo };
   };
 
-  /**
-   * Si la solicitud viene de una postulación y el analista no subió otro CV,
-   * se usa una COPIA del CV de la postulación (así borrar una no borra la otra).
-   */
   const copiarCvDePostulacion = async (postulacionId, persona) => {
-    const fila = postulacionParaEvaluar(repo, postulacionId);
+    const fila = await postulacionParaEvaluar(repo, postulacionId);
     const origen = rutaDentro(carpetaArchivos, fila.cv_archivo);
     try {
       const filename = await guardarEnCarpetaDePersona(carpetaArchivos, origen, { ...persona, tipo: 'CV', copiar: true });
@@ -97,7 +92,6 @@ export function rutasSolicitudes({ repo, auth, correo, drive, calendario, subida
     }
   };
 
-  // Formulario del analista: datos + CV (obligatorio) + descriptor del cargo (opcional)
   router.post(
     '/',
     permitir('solicitud:crear'),
@@ -124,7 +118,7 @@ export function rutasSolicitudes({ repo, auth, correo, drive, calendario, subida
           return res.status(400).json({ ok: false, mensaje: 'Revisa los archivos adjuntos.', errores });
         }
 
-        const persona = personaDe(req.body || {});
+        const persona = await personaDe(req.body || {});
         if (typeof persona.nombre === 'string' && persona.nombre.trim()) {
           for (const [archivo, tipo] of [[cv, 'CV'], [descriptor, 'Descriptor-del-cargo']]) {
             if (archivo) archivo.filename = await guardarEnCarpetaDePersona(carpetaArchivos, archivo.path, { ...persona, tipo });
@@ -135,10 +129,12 @@ export function rutasSolicitudes({ repo, auth, correo, drive, calendario, subida
           }
         }
 
-        const solicitud = crearSolicitud(repo, req.usuario, req.body || {}, { cv, descriptor });
+        const solicitud = await crearSolicitud(repo, req.usuario, req.body || {}, { cv, descriptor });
         res.status(201).json(solicitud);
 
-        if (solicitud.evaluador) correo.avisarNuevaSolicitud(solicitud, correoDe(solicitud.evaluador.id));
+        if (solicitud.evaluador) {
+          correo.avisarNuevaSolicitud(solicitud, await correoDe(solicitud.evaluador.id));
+        }
         await sincronizarSiCorresponde(solicitud, req.body, 'POST /');
       } catch (err) {
         await borrarArchivos(carpetaArchivos, subidos.map((a) => a.filename));
@@ -148,38 +144,39 @@ export function rutasSolicitudes({ repo, auth, correo, drive, calendario, subida
   );
 
   router.put('/:id', permitir('solicitud:editar'), manejar(async (req, res) => {
-    const antes = obtenerSolicitud(repo, req.params.id);
-    const solicitud = actualizarSolicitud(repo, req.usuario, req.params.id, req.body || {});
+    const antes = await obtenerSolicitud(repo, req.params.id);
+    const solicitud = await actualizarSolicitud(repo, req.usuario, req.params.id, req.body || {});
     res.json(solicitud);
     if (solicitud.evaluador && solicitud.evaluador.id !== antes.evaluador?.id) {
-      correo.avisarNuevaSolicitud(solicitud, correoDe(solicitud.evaluador.id));
+      correo.avisarNuevaSolicitud(solicitud, await correoDe(solicitud.evaluador.id));
     }
     await sincronizarSiCorresponde(solicitud, req.body, 'PUT /:id');
   }));
 
   router.patch('/:id/etapa', permitir('solicitud:etapa'), manejar(async (req, res) => {
-    const { solicitud, informeEnviado } = cambiarEtapa(repo, req.usuario, req.params.id, req.body?.etapa);
+    const { solicitud, informeEnviado } = await cambiarEtapa(repo, req.usuario, req.params.id, req.body?.etapa);
     res.json(solicitud);
-    if (informeEnviado) correo.avisarInformeEnviado(solicitud, correoDe(solicitud.analista.id));
+    if (informeEnviado) {
+      correo.avisarInformeEnviado(solicitud, await correoDe(solicitud.analista.id));
+    }
     await sincronizarSiCorresponde(solicitud, req.body, 'PATCH /:id/etapa');
   }));
 
   router.put('/:id/evaluacion', permitir('evaluacion:editar'), manejar(async (req, res) => {
-    const solicitud = guardarEvaluacion(repo, req.usuario, req.params.id, req.body || {});
+    const solicitud = await guardarEvaluacion(repo, req.usuario, req.params.id, req.body || {});
     res.json(solicitud);
     await sincronizarSiCorresponde(solicitud, req.body, 'PUT /:id/evaluacion');
   }));
 
-  // Descargas protegidas: solo con sesión iniciada
   for (const tipo of ['cv', 'descriptor']) {
-    router.get(`/:id/${tipo}`, permitir('solicitud:ver'), manejar((req, res) => {
-      const { archivo, nombre } = archivoDeSolicitud(repo, req.params.id, tipo);
+    router.get(`/:id/${tipo}`, permitir('solicitud:ver'), manejar(async (req, res) => {
+      const { archivo, nombre } = await archivoDeSolicitud(repo, req.params.id, tipo);
       enviarAdjunto(res, carpetaArchivos, archivo, nombre);
     }));
   }
 
   router.delete('/:id', permitir('solicitud:eliminar'), manejar(async (req, res) => {
-    const { archivos } = eliminarSolicitud(repo, req.params.id);
+    const { archivos } = await eliminarSolicitud(repo, req.params.id);
     await borrarArchivos(carpetaArchivos, archivos);
     if (calendario) await calendario.eliminarEventoSolicitud(req.params.id);
     console.log(`Solicitud ${req.params.id} eliminada por ${req.usuario.nombre}.`);

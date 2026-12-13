@@ -139,9 +139,15 @@ export async function listarEstructuraDrive() {
 export async function subirDocumentoPostulante({
   nombrePostulante,
   rutaArchivo,
+  rutaLocal,
   nombreArchivo,
   mimeType = 'application/pdf',
 }) {
+  const rutaFinal = rutaArchivo || rutaLocal;
+  if (!rutaFinal) {
+    throw new Error('No se recibió la ruta del archivo local para subir a Google Drive.');
+  }
+
   const cliente = obtenerClienteDrive();
   if (!cliente) {
     console.warn('[Drive] Credenciales no configuradas; se omitió el respaldo en Google Drive.');
@@ -158,7 +164,7 @@ export async function subirDocumentoPostulante({
     },
     media: {
       mimeType,
-      body: fs.createReadStream(rutaArchivo),
+      body: fs.createReadStream(rutaFinal),
     },
     fields: 'id, name, webViewLink, webContentLink, createdTime, size, mimeType',
     supportsAllDrives: true,

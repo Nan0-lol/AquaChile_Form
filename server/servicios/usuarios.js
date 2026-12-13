@@ -16,7 +16,7 @@ export const USUARIOS_DEMO = [
   { usuario: 'jefatura', password: 'jefatura123', nombre: 'Andrés Pino', rol: 'jefatura', correo: 'andres.pino@ejemplo.cl' },
 ];
 
-export function crearUsuario(repo, { usuario, password, nombre, rol, correo = '' }) {
+export async function crearUsuario(repo, { usuario, password, nombre, rol, correo = '' }) {
   return repo.usuarios.crear({
     usuario: usuario.trim().toLowerCase(),
     nombre,
@@ -27,8 +27,8 @@ export function crearUsuario(repo, { usuario, password, nombre, rol, correo = ''
 }
 
 /** Devuelve la lista de usuarios creados (vacía si ya existían). */
-export function asegurarUsuariosIniciales(repo, { produccion = false, env = {} } = {}) {
-  if (repo.usuarios.contar() > 0) return [];
+export async function asegurarUsuariosIniciales(repo, { produccion = false, env = {} } = {}) {
+  if ((await repo.usuarios.contar()) > 0) return [];
 
   if (env.ADMIN_USUARIO && env.ADMIN_PASSWORD) {
     const admin = {
@@ -38,7 +38,7 @@ export function asegurarUsuariosIniciales(repo, { produccion = false, env = {} }
       rol: 'admin',
       correo: env.ADMIN_CORREO || '',
     };
-    crearUsuario(repo, admin);
+    await crearUsuario(repo, admin);
     return [{ ...admin, password: '(la definida en .env)' }];
   }
 
@@ -46,6 +46,10 @@ export function asegurarUsuariosIniciales(repo, { produccion = false, env = {} }
     throw new Error('No hay usuarios. Define ADMIN_USUARIO y ADMIN_PASSWORD para crear el primero.');
   }
 
-  repo.transaccion(() => USUARIOS_DEMO.forEach((u) => crearUsuario(repo, u)));
+  await repo.transaccion(async () => {
+    for (const u of USUARIOS_DEMO) {
+      await crearUsuario(repo, u);
+    }
+  });
   return USUARIOS_DEMO;
 }

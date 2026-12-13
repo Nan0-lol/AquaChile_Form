@@ -124,9 +124,9 @@ export function crearAutenticador({
 
   return {
     /** Devuelve { token, usuario, permisos, venceEn } o null si las credenciales no coinciden. */
-    iniciar(usuarioIngresado, passwordIngresada) {
+    async iniciar(usuarioIngresado, passwordIngresada) {
       if (typeof usuarioIngresado !== 'string' || typeof passwordIngresada !== 'string') return null;
-      const usuario = repo.usuarios.buscarPorUsuario(usuarioIngresado.trim().toLowerCase());
+      const usuario = await repo.usuarios.buscarPorUsuario(usuarioIngresado.trim().toLowerCase());
       // Se calcula el hash siempre, exista o no el usuario, para no revelar cuál falló
       const credenciales = usuario
         ? { passwordHash: usuario.password_hash, passwordSal: usuario.password_sal }
@@ -150,16 +150,20 @@ export function crearAutenticador({
     },
 
     /** Middleware: deja pasar solo con un token válido de un usuario activo. */
-    requerir(req, res, next) {
-      const token = tokenDe(req);
-      const sesion = token ? sesiones.get(token) : null;
-      const usuario = sesion && sesion.vence > ahora() ? repo.usuarios.obtener(sesion.usuarioId) : null;
-      if (!usuario || !usuario.activo) {
-        if (sesion) sesiones.delete(token);
-        return res.status(401).json({ ok: false, mensaje: 'Tu sesión expiró. Vuelve a iniciar sesión.' });
+    async requerir(req, res, next) {
+      try {
+        const token = tokenDe(req);
+        const sesion = token ? sesiones.get(token) : null;
+        const usuario = sesion && sesion.vence > ahora() ? await repo.usuarios.obtener(sesion.usuarioId) : null;
+        if (!usuario || !usuario.activo) {
+          if (sesion) sesiones.delete(token);
+          return res.status(401).json({ ok: false, mensaje: 'Tu sesión expiró. Vuelve a iniciar sesión.' });
+        }
+        req.usuario = usuarioPublico(usuario);
+        next();
+      } catch (err) {
+        next(err);
       }
-      req.usuario = usuarioPublico(usuario);
-      next();
     },
 
     detener: () => clearInterval(intervalo),

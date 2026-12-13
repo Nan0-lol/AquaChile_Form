@@ -13,52 +13,54 @@ const correoDuplicado = (existente) =>
     candidatoExistente: { id: existente.id, nombre: existente.nombre },
   });
 
-export function listarCandidatos(repo, { q } = {}) {
+export async function listarCandidatos(repo, { q } = {}) {
   const busqueda = typeof q === 'string' ? q.trim().slice(0, 100) : '';
-  return repo.candidatos.listar({ q: busqueda }).map(aCandidato);
+  const filas = await repo.candidatos.listar({ q: busqueda });
+  return filas.map(aCandidato);
 }
 
 /** Candidato con todas sus solicitudes (su historia en el proceso) */
-export function obtenerCandidato(repo, id) {
-  const fila = repo.candidatos.obtener(id);
+export async function obtenerCandidato(repo, id) {
+  const fila = await repo.candidatos.obtener(id);
   if (!fila) throw noEncontrado(CANDIDATO);
+  const filasSolicitudes = await repo.solicitudes.listar({ candidatoId: id });
   return {
     ...aCandidato(fila),
-    solicitudes: repo.solicitudes.listar({ candidatoId: id }).map(aSolicitud),
+    solicitudes: filasSolicitudes.map(aSolicitud),
   };
 }
 
-export function crearCandidato(repo, body) {
+export async function crearCandidato(repo, body) {
   const { errores, datos } = validarCandidato(body);
   if (hayErrores(errores)) throw datosInvalidos(errores);
-  const existente = repo.candidatos.buscarPorCorreo(datos.correo);
+  const existente = await repo.candidatos.buscarPorCorreo(datos.correo);
   if (existente) throw correoDuplicado(existente);
-  const id = repo.candidatos.crear(datos);
-  return aCandidato(repo.candidatos.obtener(id));
+  const id = await repo.candidatos.crear(datos);
+  return aCandidato(await repo.candidatos.obtener(id));
 }
 
-export function actualizarCandidato(repo, id, body) {
-  if (!repo.candidatos.obtener(id)) throw noEncontrado(CANDIDATO);
+export async function actualizarCandidato(repo, id, body) {
+  if (!(await repo.candidatos.obtener(id))) throw noEncontrado(CANDIDATO);
   const { errores, datos } = validarCandidato(body, { parcial: true });
   if (hayErrores(errores)) throw datosInvalidos(errores);
   if (datos.correo) {
-    const existente = repo.candidatos.buscarPorCorreo(datos.correo);
+    const existente = await repo.candidatos.buscarPorCorreo(datos.correo);
     if (existente && existente.id !== id) throw correoDuplicado(existente);
   }
-  repo.candidatos.actualizar(id, datos);
-  return aCandidato(repo.candidatos.obtener(id));
+  await repo.candidatos.actualizar(id, datos);
+  return aCandidato(await repo.candidatos.obtener(id));
 }
 
 /**
  * Borra al candidato y todo lo asociado (solicitudes, evaluaciones, historial).
  * Devuelve los nombres de archivo que hay que eliminar del disco.
  */
-export function eliminarCandidato(repo, id) {
-  if (!repo.candidatos.obtener(id)) throw noEncontrado(CANDIDATO);
-  const archivos = repo.candidatos
-    .archivos(id)
+export async function eliminarCandidato(repo, id) {
+  if (!(await repo.candidatos.obtener(id))) throw noEncontrado(CANDIDATO);
+  const listaArchivos = await repo.candidatos.archivos(id);
+  const archivos = listaArchivos
     .flatMap((f) => [f.cv_archivo, f.descriptor_archivo])
     .filter(Boolean);
-  repo.candidatos.eliminar(id);
+  await repo.candidatos.eliminar(id);
   return { archivos };
 }

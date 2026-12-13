@@ -272,7 +272,7 @@ export function crearServicioIA({ repo, correo }) {
     throw ultimoError;
   }
 
-  function ejecutarHerramienta(nombre, args = {}, { usuario, accionesFrontend }) {
+  async function ejecutarHerramienta(nombre, args = {}, { usuario, accionesFrontend }) {
     switch (nombre) {
       case 'consultar_pendientes': {
         const filtrosSolicitudes = {};
@@ -280,13 +280,15 @@ export function crearServicioIA({ repo, correo }) {
         if (args.busqueda) filtrosSolicitudes.q = String(args.busqueda).trim();
         if (usuario.rol === 'evaluador') filtrosSolicitudes.evaluadorId = usuario.id;
 
-        const todasSolicitudes = repo.solicitudes.listar(filtrosSolicitudes);
+        const todasSolicitudes = await repo.solicitudes.listar(filtrosSolicitudes);
         const activas = args.etapa
           ? todasSolicitudes
           : todasSolicitudes.filter((s) => s.etapa !== 'informe_enviado');
 
         const postulacionesNuevas =
-          usuario.rol === 'evaluador' ? [] : repo.postulaciones.listar({ estado: 'nueva', q: args.busqueda });
+          usuario.rol === 'evaluador'
+            ? []
+            : await repo.postulaciones.listar({ estado: 'nueva', q: args.busqueda });
 
         return {
           rolConsultante: usuario.rol,
@@ -316,9 +318,9 @@ export function crearServicioIA({ repo, correo }) {
       }
 
       case 'obtener_detalle_solicitud': {
-        let solicitud = args.solicitudId ? repo.solicitudes.obtener(args.solicitudId) : null;
+        let solicitud = args.solicitudId ? await repo.solicitudes.obtener(args.solicitudId) : null;
         if (!solicitud && args.busqueda) {
-          const coincidencias = repo.solicitudes.listar({ q: String(args.busqueda).trim() });
+          const coincidencias = await repo.solicitudes.listar({ q: String(args.busqueda).trim() });
           solicitud = coincidencias[0] || null;
         }
         if (!solicitud) {
@@ -358,7 +360,7 @@ export function crearServicioIA({ repo, correo }) {
 
       case 'listar_evaluadores': {
         return {
-          evaluadores: repo.usuarios.listar({ rol: 'evaluador' }),
+          evaluadores: await repo.usuarios.listar({ rol: 'evaluador' }),
         };
       }
 
@@ -369,11 +371,13 @@ export function crearServicioIA({ repo, correo }) {
 
         let postulacion =
           args.postulacionId && repo.postulaciones.obtener
-            ? repo.postulaciones.obtener(args.postulacionId)
+            ? await repo.postulaciones.obtener(args.postulacionId)
             : null;
 
         if (!postulacion) {
-          const lista = repo.postulaciones.listar({ q: args.busqueda ? String(args.busqueda).trim() : undefined });
+          const lista = await repo.postulaciones.listar({
+            q: args.busqueda ? String(args.busqueda).trim() : undefined,
+          });
           postulacion = args.postulacionId
             ? lista.find((p) => p.id === args.postulacionId) || null
             : lista[0] || null;
@@ -393,7 +397,7 @@ export function crearServicioIA({ repo, correo }) {
           area: postulacion.area,
           creadoEn: postulacion.creadoEn ?? postulacion.creado_en,
           cv: postulacion.cv ?? {
-            nombre: postulacion.cv_nombre || 'CV_postulacion.pdf',
+            nombre: postulacion.cv_nombre_original || postulacion.cv_nombre || 'CV_postulacion.pdf',
             bytes: postulacion.cv_bytes || 0,
           },
         };
@@ -442,23 +446,27 @@ export function crearServicioIA({ repo, correo }) {
         if (!['admin', 'analista'].includes(usuario.rol)) {
           return { ok: false, mensaje: 'Tu rol no tiene permisos para crear solicitudes de evaluación.' };
         }
-        if (!esClave(ORIGENES, args.candidatoOrigen) || !esClave(FAMILIAS_CARGO, args.familiaCargo) || !esClave(UNIDADES, args.unidad)) {
+        if (
+          !esClave(ORIGENES, args.candidatoOrigen) ||
+          !esClave(FAMILIAS_CARGO, args.familiaCargo) ||
+          !esClave(UNIDADES, args.unidad)
+        ) {
           return { ok: false, mensaje: 'Faltan claves válidas de origen, familia de cargo o unidad.' };
         }
 
-        const solicitudId = repo.transaccion(() => {
+        const solicitudId = await repo.transaccion(async () => {
           const correoLimpio = String(args.candidatoCorreo).trim().toLowerCase();
-          let candidato = repo.candidatos.buscarPorCorreo(correoLimpio);
+          const candidato = await repo.candidatos.buscarPorCorreo(correoLimpio);
           const candidatoId = candidato
             ? candidato.id
-            : repo.candidatos.crear({
+            : await repo.candidatos.crear({
                 nombre: String(args.candidatoNombre).trim(),
                 correo: correoLimpio,
                 telefono: String(args.candidatoTelefono).trim(),
                 origen: args.candidatoOrigen,
               });
 
-          const idCreado = repo.solicitudes.crear({
+          const idCreado = await repo.solicitudes.crear({
             candidatoId,
             analistaId: usuario.id,
             evaluadorId: args.evaluadorId || null,
@@ -472,11 +480,11 @@ export function crearServicioIA({ repo, correo }) {
             aspectosIndagar: String(args.aspectosIndagar || '').trim(),
           });
 
-          repo.historial.registrar(idCreado, usuario.id, 'creada', 'Solicitud creada mediante asistente IA');
+          await repo.historial.registrar(idCreado, usuario.id, 'creada', 'Solicitud creada mediante asistente IA');
           return idCreado;
         });
 
-        const creada = repo.solicitudes.obtener(solicitudId);
+        const creada = await repo.solicitudes.obtener(solicitudId);
         if (correo && creada?.evaluador_correo) {
           correo
             .avisarNuevaSolicitud(
@@ -514,18 +522,18 @@ export function crearServicioIA({ repo, correo }) {
           return { ok: false, mensaje: 'La etapa indicada no es válida.' };
         }
 
-        let solicitud = args.solicitudId ? repo.solicitudes.obtener(args.solicitudId) : null;
+        let solicitud = args.solicitudId ? await repo.solicitudes.obtener(args.solicitudId) : null;
         if (!solicitud && args.busqueda) {
-          const coincidencias = repo.solicitudes.listar({ q: String(args.busqueda).trim() });
+          const coincidencias = await repo.solicitudes.listar({ q: String(args.busqueda).trim() });
           solicitud = coincidencias[0] || null;
         }
         if (!solicitud) {
           return { ok: false, mensaje: 'No se encontró la solicitud indicada.' };
         }
 
-        repo.transaccion(() => {
-          repo.solicitudes.cambiarEtapa(solicitud.id, args.etapa);
-          repo.historial.registrar(
+        await repo.transaccion(async () => {
+          await repo.solicitudes.cambiarEtapa(solicitud.id, args.etapa);
+          await repo.historial.registrar(
             solicitud.id,
             usuario.id,
             'cambio_etapa',
@@ -546,7 +554,7 @@ export function crearServicioIA({ repo, correo }) {
       }
 
       case 'preparar_autocompletado_evaluacion': {
-        const solicitud = repo.solicitudes.obtener(args.solicitudId);
+        const solicitud = await repo.solicitudes.obtener(args.solicitudId);
         if (!solicitud) {
           return { ok: false, mensaje: 'No existe una solicitud con ese ID.' };
         }
@@ -574,7 +582,7 @@ export function crearServicioIA({ repo, correo }) {
         if (!['admin', 'evaluador'].includes(usuario.rol)) {
           return { ok: false, mensaje: 'Tu rol no tiene permisos para registrar evaluaciones.' };
         }
-        const solicitud = repo.solicitudes.obtener(args.solicitudId);
+        const solicitud = await repo.solicitudes.obtener(args.solicitudId);
         if (!solicitud) {
           return { ok: false, mensaje: 'No se encontró la solicitud indicada.' };
         }
@@ -588,9 +596,9 @@ export function crearServicioIA({ repo, correo }) {
         if (args.resultado && esClave(RESULTADOS, args.resultado)) datosEval.resultado = args.resultado;
         if (args.enviarInforme) datosEval.fechaInforme = new Date().toISOString();
 
-        repo.transaccion(() => {
+        await repo.transaccion(async () => {
           if (Object.keys(datosEval).length > 0) {
-            repo.evaluaciones.guardar(solicitud.id, datosEval);
+            await repo.evaluaciones.guardar(solicitud.id, datosEval);
           }
 
           let nuevaEtapa = solicitud.etapa;
@@ -599,9 +607,9 @@ export function crearServicioIA({ repo, correo }) {
           else if (datosEval.fechaEntrevista && solicitud.etapa === 'recibida') nuevaEtapa = 'agendada';
 
           if (nuevaEtapa !== solicitud.etapa) {
-            repo.solicitudes.cambiarEtapa(solicitud.id, nuevaEtapa);
+            await repo.solicitudes.cambiarEtapa(solicitud.id, nuevaEtapa);
           }
-          repo.historial.registrar(
+          await repo.historial.registrar(
             solicitud.id,
             usuario.id,
             args.enviarInforme ? 'informe_enviado' : 'evaluacion_actualizada',
@@ -609,7 +617,7 @@ export function crearServicioIA({ repo, correo }) {
           );
         });
 
-        const actualizada = repo.solicitudes.obtener(solicitud.id);
+        const actualizada = await repo.solicitudes.obtener(solicitud.id);
         if (args.enviarInforme && correo && actualizada?.analista_correo) {
           correo
             .avisarInformeEnviado(
@@ -704,10 +712,11 @@ export function crearServicioIA({ repo, correo }) {
         contents.push(contenidoModelo);
       }
 
-      const partesRespuesta = llamadas.map((llamada) => {
+      const partesRespuesta = [];
+      for (const llamada of llamadas) {
         let resultado;
         try {
-          resultado = ejecutarHerramienta(llamada.name, llamada.args, { usuario, accionesFrontend });
+          resultado = await ejecutarHerramienta(llamada.name, llamada.args, { usuario, accionesFrontend });
         } catch (err) {
           console.error(`[IA] Error ejecutando herramienta ${llamada.name}:`, err);
           resultado = {
@@ -715,14 +724,14 @@ export function crearServicioIA({ repo, correo }) {
             mensaje: `No se pudo completar la acción (${err.message}). Pide al usuario los datos obligatorios faltantes.`,
           };
         }
-        return {
+        partesRespuesta.push({
           functionResponse: {
             id: llamada.id,
             name: llamada.name,
             response: resultado,
           },
-        };
-      });
+        });
+      }
 
       contents.push({
         role: 'user',

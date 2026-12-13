@@ -52,7 +52,7 @@ export function rutasPublicas({ repo, subida, carpetaArchivos, limitarPostulacio
             tipo: 'CV-postulacion',
           });
         }
-        recibirPostulacion(repo, body, cv);
+        await recibirPostulacion(repo, body, cv);
 
         // Respaldo automático en Google Drive (si Drive falla, la postulación local igual queda guardada)
         let resultadoDrive = null;
@@ -61,6 +61,7 @@ export function rutasPublicas({ repo, subida, carpetaArchivos, limitarPostulacio
           try {
             resultadoDrive = await drive.subirDocumentoPostulante({
               nombrePostulante: body.nombre.trim(),
+              rutaArchivo: rutaLocal,
               rutaLocal,
               nombreArchivo: cv.originalname || path.basename(cv.filename),
               mimeType: cv.mimetype || 'application/pdf',
@@ -77,7 +78,12 @@ export function rutasPublicas({ repo, subida, carpetaArchivos, limitarPostulacio
           telefono: body.telefono,
           cargo: body.cargo,
           area: body.area || body.areaInteres,
-          enlaceDrive: resultadoDrive?.webViewLink || resultadoDrive?.enlace || resultadoDrive?.url || '',
+          enlaceDrive:
+            resultadoDrive?.archivo?.webViewLink ||
+            resultadoDrive?.webViewLink ||
+            resultadoDrive?.enlace ||
+            resultadoDrive?.url ||
+            '',
         });
 
         res.status(201).json({ ok: true, mensaje: MENSAJE_RECIBIDA });
