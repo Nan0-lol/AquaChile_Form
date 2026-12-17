@@ -2,7 +2,7 @@
 
 MVP académico desarrollado para la asignatura **Full Stack II (DuocUC)** a partir del caso entregado por el equipo de **Reclutamiento y Selección de AquaChile**.
 
-> ⚠️ **Prototipo académico.** No es una herramienta oficial de AquaChile ni un sistema productivo. **Todos los datos son ficticios** (personas, correos, teléfonos y CV de ejemplo). No contiene información interna de la empresa.
+> **Prototipo académico.** No es una herramienta oficial de AquaChile ni un sistema productivo. **Todos los datos son ficticios** (personas, correos, teléfonos y CV de ejemplo). No contiene información interna de la empresa.
 
 ---
 
@@ -80,14 +80,14 @@ flowchart LR
 
 | Acción | Admin | Analista | Evaluador | Jefatura |
 |---|:-:|:-:|:-:|:-:|
-| Ver solicitudes, candidatos y panel | ✅ | ✅ | ✅ | ✅ |
-| Ver postulaciones web | ✅ | ✅ | — | ✅ |
-| Revisar / descartar postulaciones | ✅ | ✅ | — | — |
-| Registrar candidatos y crear solicitudes | ✅ | ✅ | — | — |
-| Editar datos de candidato o solicitud | ✅ | ✅ | ✅ | — |
-| Avanzar etapa y registrar evaluación | ✅ | — | ✅ | — |
-| Eliminar solicitudes | ✅ | ✅ | — | — |
-| Eliminar candidatos y postulaciones | ✅ | — | — | — |
+| Ver solicitudes, candidatos y panel | Sí | Sí | Sí | Sí |
+| Ver postulaciones web | Sí | Sí | — | Sí |
+| Revisar / descartar postulaciones | Sí | Sí | — | — |
+| Registrar candidatos y crear solicitudes | Sí | Sí | — | — |
+| Editar datos de candidato o solicitud | Sí | Sí | Sí | — |
+| Avanzar etapa y registrar evaluación | Sí | — | Sí | — |
+| Eliminar solicitudes | Sí | Sí | — | — |
+| Eliminar candidatos y postulaciones | Sí | — | — | — |
 
 - La **jefatura** solo consulta (modo lectura), como pide el caso.
 - Los permisos se revisan **en el servidor** en cada petición. El frontend solo oculta lo que el rol no puede usar.
@@ -140,16 +140,19 @@ Todas las pantallas son **responsive** (computador y celular) y el panel tiene *
 ```mermaid
 flowchart LR
     N[Navegador<br/>React + Tailwind] -->|HTTP / JSON<br/>token Bearer| S[Servidor Node.js<br/>Express]
-    S --> DB[(SQLite)]
-    S --> FS[[Carpeta uploads<br/>CV y descriptores]]
-    S -.->|avisos| M[Correo<br/>Ethereal / SMTP]
+    S --> DB[(PostgreSQL<br/>Supabase)]
+    S --> DR[(Google Drive<br/>respaldo de CV)]
+    S -.->|avisos| M[Resend<br/>correo]
+    S -.->|citas| C[Google Calendar]
+    S -.->|asistente| G[Gemini<br/>IA]
 ```
 
 | Capa | Tecnología |
 |---|---|
 | Frontend | **React** + **Vite**, **React Router**, **Tailwind CSS v4**, React Icons |
-| Backend (monolítico) | **Node.js** + **Express**, **Multer** (archivos), **Nodemailer** (correos) |
-| Base de datos | **SQLite** (módulo `node:sqlite` incluido en Node 22.5+) |
+| Backend (monolítico) | **Node.js** + **Express**, **Multer** (archivos), **Resend** (correos) |
+| Base de datos | **PostgreSQL** alojado en **Supabase** |
+| Integraciones | **Google Calendar** (citas), **Google Drive** (respaldo de CV), **Gemini** (asistente de IA) |
 | Pruebas | **Vitest** |
 
 **Organización del backend en capas:**
@@ -158,7 +161,7 @@ flowchart LR
 - `db.js` accede a la base con consultas parametrizadas.
 - `validaciones.js` valida los datos de entrada.
 
-**Archivos adjuntos: una carpeta por persona.** Cada CV y descriptor se guarda en `server/uploads`, dentro de una carpeta con el nombre de la persona:
+**Archivos adjuntos: una carpeta por persona.** Cada CV y descriptor se guarda en `server/uploads` (y se respalda en Google Drive), dentro de una carpeta con el nombre de la persona:
 
 ```
 server/uploads/
@@ -175,7 +178,7 @@ server/uploads/
 
 ## 8. Base de datos
 
-La base se crea sola al iniciar el servidor, en `server/data/aquachile.db`.
+La base de datos está en Supabase (PostgreSQL). El servidor se conecta con la variable `DATABASE_URL` del archivo `server/.env`. Las tablas son las mismas de la versión inicial (usuarios, candidatos, solicitudes, evaluaciones, historial y postulaciones), y la evaluación guarda además el identificador del evento de Google Calendar.
 
 ```mermaid
 erDiagram
@@ -359,7 +362,7 @@ npm run dev
 | Panel interno | http://localhost:5173/login |
 
 ### Configuración opcional (`server/.env`)
-Copia `server/.env.example` como `server/.env` para cambiar el puerto, los límites de intentos o el correo real (SMTP). Sin configurar nada, el sistema funciona y los correos se envían en **modo prueba (Ethereal)**: no llegan a nadie, y la terminal muestra un enlace para verlos.
+Crea `server/.env` con las variables de conexión: `DATABASE_URL` (Supabase), las credenciales de Google (`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN`), `RESEND_API_KEY` para los correos y `GOOGLE_GEMINI_API_KEY` para el asistente. El archivo no se sube al repositorio. Sin estas variables, el sistema no conecta con la base ni con los servicios externos.
 
 ## 13. Datos de demostración y usuarios
 
@@ -425,12 +428,12 @@ Quedan como **evolución futura** (fuera del alcance obligatorio del curso, seg�
 - **IA** para generar un borrador del informe psicolaboral (planificada para la 3.ª evaluación).
 - Integración con **Microsoft 365** (Outlook, Planner, SharePoint, Power BI) y con el sitio real *Trabaja con nosotros*.
 - Inicio de sesión corporativo (SSO) y gestión de usuarios desde la interfaz.
-- Agenda de entrevistas con calendario y aviso al candidato.
-- Base de datos en la nube y respaldo automático.
+- Aviso automático al candidato por correo al agendar la entrevista.
+- Despliegue público del sistema (en evaluación para Render).
 
 ## 17. Equipo
 
-- **Diego Barria**
-- **Fernando**
+- **Diego Barria**: backend inicial (roles, candidatos, solicitudes, evaluaciones y pruebas), interfaz (login, dashboard, formulario y diseño).
+- **Fernando Castillo**: migración a Supabase, integraciones con Google Drive, Google Calendar y Resend, y asistente de IA.
 
 Asignatura Full Stack II · DuocUC · 2026
